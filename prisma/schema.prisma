@@ -1,0 +1,388 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  STUDENT
+  FACULTY
+  PARENT
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum TokenType {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+model User {
+  id              String              @id @default(cuid())
+  email           String              @unique // always stored lowercase
+  name            String
+  passwordHash    String
+  role            Role                @default(STUDENT)
+  status          UserStatus          @default(ACTIVE)
+  emailVerifiedAt DateTime?
+  rollNo          String?             @unique // students only
+  designation     String? // faculty and staff only
+  failedLogins    Int                 @default(0)
+  lockedUntil     DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  sessions        Session[]
+  tokens          EmailToken[]
+  audit           AuditLog[]
+  enrolments      Enrolment[]
+  teaching        SubjectAssignment[]
+  materials       Material[]
+  homework        Assignment[]
+  submissions     Submission[]
+  attendance      AttendanceRecord[]
+  results         ExamResult[]
+}
+
+// Only a SHA-256 hash of the session token is stored, never the token itself.
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  ip        String?
+  userAgent String?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model EmailToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  type      TokenType
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, type])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  ip        String?
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([action, createdAt])
+}
+
+enum EnquiryStatus {
+  NEW
+  RESOLVED
+}
+
+model Enquiry {
+  id        String        @id @default(cuid())
+  name      String
+  email     String
+  phone     String?
+  program   String?
+  source    String        @default("ADMISSIONS") // ADMISSIONS or CONTACT
+  subject   String?
+  message   String
+  status    EnquiryStatus @default(NEW)
+  createdAt DateTime      @default(now())
+
+  @@index([status, createdAt])
+}
+
+enum EnrolmentStatus {
+  ACTIVE
+  COMPLETED
+  WITHDRAWN
+}
+
+model Department {
+  id      String   @id @default(cuid())
+  code    String   @unique
+  name    String   @unique
+  courses Course[]
+}
+
+model Course {
+  id             String          @id @default(cuid())
+  code           String          @unique
+  name           String
+  departmentId   String
+  department     Department      @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  semesters      Int // total semesters in the programme
+  subjects       Subject[]
+  enrolments     Enrolment[]
+  timetableSlots TimetableSlot[]
+}
+
+model Subject {
+  id          String              @id @default(cuid())
+  code        String              @unique
+  name        String
+  courseId    String
+  course      Course              @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  semester    Int
+  credits     Int
+  syllabus    String? // plain text, one unit per line
+  assignments SubjectAssignment[]
+  materials   Material[]
+  homework    Assignment[]
+  attendance  AttendanceRecord[]
+  papers      QuestionPaper[]
+  results     ExamResult[]
+  slots       TimetableSlot[]
+
+  @@index([courseId, semester])
+}
+
+// A student's place in a course, and the semester they are currently in.
+model Enrolment {
+  id        String          @id @default(cuid())
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courseId  String
+  course    Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  semester  Int
+  status    EnrolmentStatus @default(ACTIVE)
+  createdAt DateTime        @default(now())
+
+  @@unique([userId, courseId])
+  @@index([courseId, semester, status])
+}
+
+// Which faculty member teaches which subject.
+model SubjectAssignment {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subjectId String
+  subject   Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, subjectId])
+}
+
+// Study material posted by faculty for a subject: text and/or an https link.
+model Material {
+  id          String   @id @default(cuid())
+  subjectId   String
+  subject     Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  authorId    String
+  author      User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  url         String?
+  createdAt   DateTime @default(now())
+
+  @@index([subjectId, createdAt])
+}
+
+model Assignment {
+  id           String       @id @default(cuid())
+  subjectId    String
+  subject      Subject      @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  authorId     String
+  author       User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  title        String
+  instructions String
+  dueAt        DateTime
+  maxMarks     Int
+  createdAt    DateTime     @default(now())
+  submissions  Submission[]
+
+  @@index([subjectId, dueAt])
+}
+
+model Submission {
+  id           String     @id @default(cuid())
+  assignmentId String
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  studentId    String
+  student      User       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  text         String?
+  url          String?
+  submittedAt  DateTime   @default(now())
+  marks        Int?
+  feedback     String?
+  gradedAt     DateTime?
+
+  @@unique([assignmentId, studentId])
+}
+
+enum AdmissionStatus {
+  APPLIED
+  SHORTLISTED
+  SELECTED
+  WAITLISTED
+  REJECTED
+  ADMITTED
+}
+
+// Admission is handled offline. Staff enter the outcome here so it is on record
+// and students can look it up. "reference" is the offline application number.
+model AdmissionRecord {
+  id               String          @id @default(cuid())
+  reference        String          @unique
+  fullName         String
+  email            String? // matched to a verified student account to show them their own record
+  phone            String?
+  program          String
+  status           AdmissionStatus @default(APPLIED)
+  meritRank        Int?
+  meritPublishedAt DateTime?
+  remarks          String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([status, program])
+  @@index([email])
+}
+
+// Attendance is taken offline. Staff record monthly totals per student and subject.
+model AttendanceRecord {
+  id          String   @id @default(cuid())
+  studentId   String
+  student     User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  subjectId   String
+  subject     Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  month       DateTime @db.Date // always the 1st of the month
+  held        Int
+  attended    Int
+  enteredById String
+  updatedAt   DateTime @updatedAt
+
+  @@unique([studentId, subjectId, month])
+  @@index([subjectId, month])
+}
+
+enum NoticeKind {
+  NEWS
+  NOTICE
+  CIRCULAR
+  EXAM
+}
+
+// Public announcements shown on the website.
+model Notice {
+  id          String     @id @default(cuid())
+  kind        NoticeKind @default(NOTICE)
+  title       String
+  summary     String
+  body        String
+  pinned      Boolean    @default(false)
+  publishedAt DateTime   @default(now())
+
+  @@index([kind, publishedAt])
+  @@index([publishedAt])
+}
+
+model Event {
+  id          String    @id @default(cuid())
+  title       String
+  description String
+  venue       String
+  startsAt    DateTime
+  endsAt      DateTime?
+
+  @@index([startsAt])
+}
+
+// Previous year question papers. fileKey is the object key in private B2 storage (added later).
+model QuestionPaper {
+  id        String   @id @default(cuid())
+  subjectId String
+  subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  year      Int
+  exam      String // for example "End semester" or "Mid semester"
+  fileKey   String?
+  createdAt DateTime @default(now())
+
+  @@unique([subjectId, year, exam])
+  @@index([year])
+}
+
+// Published marks. Entered or imported by staff after offline evaluation.
+model ExamResult {
+  id        String  @id @default(cuid())
+  studentId String
+  student   User    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  subjectId String
+  subject   Subject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  semester  Int
+  year      Int
+  marks     Int
+  maxMarks  Int     @default(100)
+
+  @@unique([studentId, subjectId, year])
+  @@index([subjectId, year])
+}
+
+model PlacementRecord {
+  id         String  @id @default(cuid())
+  company    String
+  year       Int
+  hired      Int
+  topPackage Decimal @db.Decimal(5, 2) // lakh per annum
+  roles      String
+
+  @@unique([company, year])
+}
+
+model AlumniProfile {
+  id      String @id @default(cuid())
+  name    String
+  batch   Int
+  program String
+  role    String
+  company String
+  quote   String
+}
+
+// One class period in a programme's weekly timetable. day: 1 = Monday ... 6 = Saturday.
+model TimetableSlot {
+  id        String  @id @default(cuid())
+  courseId  String
+  course    Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  semester  Int
+  day       Int
+  startTime String // "09:00"
+  endTime   String // "09:50"
+  subjectId String
+  subject   Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  room      String
+
+  @@unique([courseId, semester, day, startTime])
+  @@index([courseId, semester])
+}
+
+// Public gallery photo. Files live in private storage under gallery/<id>.webp and gallery/<id>-t.webp
+// and are served through /api/gallery so the bucket stays private.
+model GalleryImage {
+  id        String   @id @default(cuid())
+  title     String
+  width     Int
+  height    Int
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
